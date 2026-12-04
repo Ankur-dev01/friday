@@ -1,7 +1,7 @@
 name: build orb overlay
 on:
   push:
-    paths: ["overlay/**", ".github/workflows/overlay.yml"]
+    branches: [main]
   workflow_dispatch:
 jobs:
   build:
