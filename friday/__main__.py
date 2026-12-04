@@ -39,6 +39,7 @@ def main(argv: list[str] | None = None) -> int:
     cfg = config.load()
     if args.offline:
         cfg.brain.offline_only = True
+        cfg.voice.engine = "kokoro"
 
     missing = [
         d

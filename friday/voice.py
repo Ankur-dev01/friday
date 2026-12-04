@@ -1,9 +1,17 @@
-"""FRIDAY's voice: Kokoro text to speech, running on the laptop."""
+"""FRIDAY's voice.
+
+Online: Microsoft's neural voices (the ones Edge "Read aloud" uses). Free, no key, and
+far more human than any voice small enough to run on a laptop. Only the reply text is
+sent; your audio never is.
+Offline, or if Microsoft doesn't answer quickly: Kokoro, running on the laptop.
+"""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
+import threading
 import time
 
 import numpy as np
@@ -13,7 +21,7 @@ from .config import Config
 log = logging.getLogger("friday.voice")
 
 
-class Voice:
+class KokoroVoice:
     """Kokoro v1.0 (82M parameters) through kokoro-onnx.
 
     The full-precision model is used on purpose: on laptop CPUs it is about four times
@@ -31,13 +39,97 @@ class Voice:
         speaker_id(self.speaker)  # fail early on a typo
         self.speed = cfg.voice.speed
         self.say("ok")  # warm-up so the first real reply isn't slow
-        log.info("voice ready in %.1fs (%s)", time.perf_counter() - t, self.speaker)
+        log.info("offline voice ready in %.1fs (%s)", time.perf_counter() - t, self.speaker)
 
     def say(self, text: str, speaker: str | None = None) -> np.ndarray:
         samples, _ = self._tts.create(
             text, voice=speaker or self.speaker, speed=self.speed, lang="en-us"
         )
         return np.asarray(samples, dtype=np.float32)
+
+
+class EdgeVoice:
+    """Microsoft neural voices through edge-tts, decoded to raw audio with miniaudio."""
+
+    def __init__(self, voice: str, rate: str = "+0%", pitch: str = "+0Hz", timeout: float = 2.5):
+        import edge_tts  # noqa: F401  (fail early if missing)
+
+        self.voice, self.rate, self.pitch, self.timeout = voice, rate, pitch, timeout
+        self.sample_rate = 24_000
+        self._loop = asyncio.new_event_loop()
+        threading.Thread(target=self._loop.run_forever, daemon=True, name="edge-tts").start()
+
+    async def _fetch(self, text: str, voice: str) -> bytes:
+        import edge_tts
+
+        comm = edge_tts.Communicate(
+            text, voice, rate=self.rate, pitch=self.pitch, connect_timeout=3, max_retries=1
+        )
+        mp3 = bytearray()
+        async for chunk in comm.stream():
+            if chunk["type"] == "audio":
+                mp3 += chunk["data"]
+        return bytes(mp3)
+
+    def say(self, text: str, voice: str | None = None) -> np.ndarray:
+        import miniaudio
+
+        fut = asyncio.run_coroutine_threadsafe(self._fetch(text, voice or self.voice), self._loop)
+        mp3 = fut.result(timeout=self.timeout + len(text) / 40)
+        if not mp3:
+            raise RuntimeError("no audio returned")
+        pcm = miniaudio.decode(
+            mp3,
+            output_format=miniaudio.SampleFormat.FLOAT32,
+            nchannels=1,
+            sample_rate=self.sample_rate,
+        )
+        return np.frombuffer(pcm.samples, dtype=np.float32).copy()
+
+
+class Voice:
+    """Uses the online voice when it can, the offline one when it can't."""
+
+    def __init__(self, cfg: Config):
+        self.cfg = cfg.voice
+        self.offline = KokoroVoice(cfg)
+        self.sample_rate = 24_000
+        self.online: EdgeVoice | None = None
+        self.force_offline = False
+        self._online_retry_at = 0.0
+        if cfg.voice.engine == "edge":
+            try:
+                self.online = EdgeVoice(
+                    cfg.voice.edge_voice, cfg.voice.edge_rate, cfg.voice.edge_pitch
+                )
+                threading.Thread(target=self._warm, daemon=True).start()
+            except ImportError as e:
+                log.warning("online voice unavailable (%s), using offline voice", e)
+
+    def _warm(self):
+        try:
+            t = time.perf_counter()
+            self.online.say("Hi.")
+            log.info("online voice ready in %.1fs (%s)", time.perf_counter() - t, self.cfg.edge_voice)
+        except Exception as e:  # noqa: BLE001
+            log.info("online voice not reachable yet (%s), offline voice for now", e)
+            self._online_retry_at = time.monotonic() + 30
+
+    def say(self, text: str, speaker: str | None = None) -> np.ndarray:
+        """``speaker`` forces a specific offline Kokoro voice (used by tests)."""
+        use_online = (
+            self.online is not None
+            and speaker is None
+            and not self.force_offline
+            and time.monotonic() > self._online_retry_at
+        )
+        if use_online:
+            try:
+                return self.online.say(text)
+            except Exception as e:  # noqa: BLE001
+                log.info("online voice failed (%s), switching to offline voice for 60s", e)
+                self._online_retry_at = time.monotonic() + 60
+        return self.offline.say(text, speaker)
 
 
 SPEAKERS = (

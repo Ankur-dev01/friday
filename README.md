@@ -21,10 +21,11 @@ mic ─► "Hey Friday" ─► speech detector ─► speech to text ─► brai
 | Speech to text | NVIDIA Parakeet TDT 0.6B v3 (int8) | Laptop |
 | Brain | Groq free tier (Llama 3.3 70B, then Llama 3.1 8B) | Cloud, text only |
 | Offline brain | Qwen3 4B int4 via OpenVINO on the Arc graphics | Laptop |
-| Voice | Kokoro v1.0, male voice `am_michael` | Laptop |
+| Voice | Microsoft neural voice `en-US-AndrewMultilingualNeural` (free, no key) | Cloud, reply text only |
+| Offline voice | Kokoro v1.0, male voice `am_michael` | Laptop |
 | Orb | Tauri window, talks to the core over `ws://127.0.0.1:8765` | Laptop |
 
-Audio never leaves the laptop. Only the text of what you said goes to Groq, and nothing goes anywhere in offline mode.
+Your voice never leaves the laptop. Only the text of what you said goes to Groq, and only FRIDAY's reply text goes to Microsoft to be spoken. In offline mode nothing goes anywhere.
 
 ## Setup (Windows)
 
@@ -50,6 +51,14 @@ That installs Python 3.12 if needed, the libraries, and downloads the models (ab
 - `scripts\start.ps1 --text` lets you type instead of talk. `--offline` forces offline mode. `--devices` lists microphones.
 
 Settings live in `config.toml` (copied from `config.example.toml`): voice, wake sensitivity, pause length, which models to use.
+
+## Picking a voice
+
+```powershell
+.\.venv\Scripts\python.exe scripts\voices.py
+```
+
+Plays the same line in several male voices. Put the one you like in `config.toml` as `edge_voice`.
 
 ## Checking speed
 

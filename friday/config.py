@@ -41,6 +41,14 @@ class EarsConfig:
 
 @dataclass
 class VoiceConfig:
+    # "edge" = Microsoft neural voice online, Kokoro offline. "kokoro" = always offline.
+    engine: str = "edge"
+    # Natural male voices: en-US-AndrewMultilingualNeural, en-US-BrianMultilingualNeural,
+    # en-US-ChristopherNeural, en-US-GuyNeural, en-GB-RyanNeural, en-IN-PrabhatNeural
+    edge_voice: str = "en-US-AndrewMultilingualNeural"
+    edge_rate: str = "+4%"
+    edge_pitch: str = "+0Hz"
+    # Offline voice (Kokoro)
     model_dir: str = "kokoro-v1.0"
     # Male English voices: am_michael, am_adam, am_eric, am_liam, am_onyx, am_fenrir,
     # bm_george, bm_daniel, bm_lewis, bm_fable

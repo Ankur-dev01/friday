@@ -149,8 +149,10 @@ class Friday:
             threading.Timer(2.5, self.toggle_mute).start()
         elif command == "offline_on":
             self.brain.offline_only = True
+            self.voice.force_offline = True
         elif command == "offline_off":
             self.brain.offline_only = False
+            self.voice.force_offline = False
 
     # ---- listening loop -------------------------------------------------------
     def _begin_listening(self, seconds: float, follow_up: bool = False):

@@ -5,6 +5,9 @@ kokoro-onnx>=0.6,<0.7
 onnxruntime>=1.20
 sounddevice>=0.5
 numpy>=2.0
+# Online voice (Microsoft neural voices, free)
+edge-tts>=7.0
+miniaudio>=1.60
 # Cloud brain and the orb connection
 httpx>=0.28
 websockets>=13
