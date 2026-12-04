@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import queue
 import re
 import threading
 import time
+from collections.abc import Iterator
 
 import numpy as np
 
@@ -21,25 +23,40 @@ from .config import Config
 log = logging.getLogger("friday.voice")
 
 
-class KokoroVoice:
-    """Kokoro v1.0 (82M parameters) through kokoro-onnx.
+def _resample(x: np.ndarray, src: int, dst: int) -> np.ndarray:
+    if src == dst or len(x) == 0:
+        return x
+    n = int(len(x) * dst / src)
+    return np.interp(np.linspace(0, len(x) - 1, n), np.arange(len(x)), x).astype(np.float32)
 
-    The full-precision model is used on purpose: on laptop CPUs it is about four times
-    faster than the int8 one, and espeak-ng means every word gets pronounced.
+
+class KokoroVoice:
+    """Kokoro v1.0 (82M parameters) through kokoro-onnx. Natural, but heavy for a laptop CPU.
+
+    The full-precision model is used on purpose: on CPUs it is about four times faster
+    than the int8 one, and espeak-ng means every word gets pronounced.
     """
 
     def __init__(self, cfg: Config):
+        import onnxruntime as ort
         from kokoro_onnx import Kokoro
 
         d = cfg.model_path(cfg.voice.model_dir)
         t = time.perf_counter()
-        self._tts = Kokoro(str(d / "kokoro-v1.0.onnx"), str(d / "voices-v1.0.bin"))
+        opts = ort.SessionOptions()
+        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        if cfg.voice.threads:
+            opts.intra_op_num_threads = cfg.voice.threads
+        session = ort.InferenceSession(
+            str(d / "kokoro-v1.0.onnx"), sess_options=opts, providers=["CPUExecutionProvider"]
+        )
+        self._tts = Kokoro.from_session(session, str(d / "voices-v1.0.bin"))
         self.sample_rate = 24_000
         self.speaker = cfg.voice.speaker
         speaker_id(self.speaker)  # fail early on a typo
         self.speed = cfg.voice.speed
         self.say("ok")  # warm-up so the first real reply isn't slow
-        log.info("offline voice ready in %.1fs (%s)", time.perf_counter() - t, self.speaker)
+        log.info("offline voice ready in %.1fs (kokoro %s)", time.perf_counter() - t, self.speaker)
 
     def say(self, text: str, speaker: str | None = None) -> np.ndarray:
         samples, _ = self._tts.create(
@@ -48,43 +65,132 @@ class KokoroVoice:
         return np.asarray(samples, dtype=np.float32)
 
 
-class EdgeVoice:
-    """Microsoft neural voices through edge-tts, decoded to raw audio with miniaudio."""
+class PiperVoice:
+    """Piper (piper-tts). Less natural than Kokoro but about 30x faster on a CPU."""
 
-    def __init__(self, voice: str, rate: str = "+0%", pitch: str = "+0Hz", timeout: float = 2.5):
-        import edge_tts  # noqa: F401  (fail early if missing)
+    def __init__(self, cfg: Config):
+        try:
+            from piper_tts import PiperVoice as _Piper
+        except ImportError:  # older releases
+            from piper import PiperVoice as _Piper
 
-        self.voice, self.rate, self.pitch, self.timeout = voice, rate, pitch, timeout
+        d = cfg.model_path(cfg.voice.piper_model_dir)
+        onnx = next(d.glob("*.onnx"))
+        t = time.perf_counter()
+        self._tts = _Piper.load(onnx, config_path=onnx.with_suffix(".onnx.json"))
+        self._rate = self._tts.config.sample_rate
         self.sample_rate = 24_000
-        self._loop = asyncio.new_event_loop()
-        threading.Thread(target=self._loop.run_forever, daemon=True, name="edge-tts").start()
+        self.say("ok")
+        log.info("offline voice ready in %.1fs (piper %s)", time.perf_counter() - t, d.name)
 
-    async def _fetch(self, text: str, voice: str) -> bytes:
-        import edge_tts
+    def say(self, text: str, speaker: str | None = None) -> np.ndarray:
+        chunks = [c.audio_float_array for c in self._tts.synthesize(text)]
+        audio = np.concatenate(chunks).astype(np.float32) if chunks else np.zeros(0, np.float32)
+        return _resample(audio, self._rate, self.sample_rate)
 
-        comm = edge_tts.Communicate(
-            text, voice, rate=self.rate, pitch=self.pitch, connect_timeout=3, max_retries=1
-        )
-        mp3 = bytearray()
-        async for chunk in comm.stream():
-            if chunk["type"] == "audio":
-                mp3 += chunk["data"]
-        return bytes(mp3)
 
-    def say(self, text: str, voice: str | None = None) -> np.ndarray:
+class Mp3Stream:
+    """Decodes an MP3 that arrives in pieces, handing out audio as soon as it is safe."""
+
+    FRAME = 1152
+
+    def __init__(self, sample_rate: int):
+        self.rate = sample_rate
+        self.buf = bytearray()
+        self.sent = 0
+        self._since_decode = 0
+
+    def push(self, data: bytes, final: bool = False) -> np.ndarray:
         import miniaudio
 
-        fut = asyncio.run_coroutine_threadsafe(self._fetch(text, voice or self.voice), self._loop)
-        mp3 = fut.result(timeout=self.timeout + len(text) / 40)
-        if not mp3:
-            raise RuntimeError("no audio returned")
-        pcm = miniaudio.decode(
-            mp3,
-            output_format=miniaudio.SampleFormat.FLOAT32,
-            nchannels=1,
-            sample_rate=self.sample_rate,
-        )
-        return np.frombuffer(pcm.samples, dtype=np.float32).copy()
+        self.buf += data
+        self._since_decode += len(data)
+        if not final and self._since_decode < 2400:  # about 0.4 s of audio
+            return np.zeros(0, dtype=np.float32)
+        self._since_decode = 0
+        try:
+            pcm = miniaudio.decode(
+                bytes(self.buf),
+                output_format=miniaudio.SampleFormat.FLOAT32,
+                nchannels=1,
+                sample_rate=self.rate,
+            )
+        except miniaudio.DecodeError:
+            return np.zeros(0, dtype=np.float32)
+        samples = np.frombuffer(pcm.samples, dtype=np.float32)
+        # The last frame may be cut off mid-way, so hold it back until more arrives.
+        safe = len(samples) if final else max(0, len(samples) - 2 * self.FRAME)
+        out = samples[self.sent : safe].copy()
+        self.sent = max(self.sent, safe)
+        return out
+
+
+class EdgeVoice:
+    """Microsoft neural voices through edge-tts, played while they download."""
+
+    def __init__(self, voice: str, rate: str = "+0%", pitch: str = "+0Hz", first_timeout: float = 6.0):
+        import edge_tts  # noqa: F401  (fail early if missing)
+
+        self.voice, self.rate, self.pitch = voice, rate, pitch
+        self.first_timeout = first_timeout
+        self.sample_rate = 24_000
+        self._loop = asyncio.new_event_loop()
+        self._connector = None
+        threading.Thread(target=self._loop.run_forever, daemon=True, name="edge-tts").start()
+
+    async def _pump(self, text: str, voice: str, out: queue.Queue):
+        import aiohttp
+        import edge_tts
+
+        if self._connector is None:  # shared: keeps DNS and TLS state between sentences
+            self._connector = aiohttp.TCPConnector(ttl_dns_cache=3600, limit=8)
+        dec = Mp3Stream(self.sample_rate)
+        try:
+            comm = edge_tts.Communicate(
+                text, voice, rate=self.rate, pitch=self.pitch,
+                connector=self._connector, connect_timeout=5, max_retries=1,
+            )
+            async for chunk in comm.stream():
+                if chunk["type"] == "audio":
+                    pcm = dec.push(chunk["data"])
+                    if len(pcm):
+                        out.put(pcm)
+            tail = dec.push(b"", final=True)
+            if len(tail):
+                out.put(tail)
+            out.put(None)
+        except Exception as e:  # noqa: BLE001
+            out.put(e)
+
+    def stream(self, text: str, voice: str | None = None) -> Iterator[np.ndarray]:
+        """Yields audio pieces as they arrive. Raises if nothing arrives in time."""
+        q: queue.Queue = queue.Queue()
+        asyncio.run_coroutine_threadsafe(self._pump(text, voice or self.voice, q), self._loop)
+        timeout = self.first_timeout
+        got_any = False
+        while True:
+            try:
+                item = q.get(timeout=timeout)
+            except queue.Empty:
+                if got_any:
+                    return
+                raise TimeoutError(f"no audio within {timeout:.1f}s") from None
+            if item is None:
+                if not got_any:
+                    raise RuntimeError("no audio returned")
+                return
+            if isinstance(item, Exception):
+                if got_any:
+                    log.info("online voice cut off: %s", item)
+                    return
+                raise item
+            got_any = True
+            timeout = 8.0
+            yield item
+
+    def say(self, text: str, voice: str | None = None) -> np.ndarray:
+        parts = list(self.stream(text, voice))
+        return np.concatenate(parts) if parts else np.zeros(0, dtype=np.float32)
 
 
 class Voice:
@@ -92,7 +198,7 @@ class Voice:
 
     def __init__(self, cfg: Config):
         self.cfg = cfg.voice
-        self.offline = KokoroVoice(cfg)
+        self.offline = PiperVoice(cfg) if cfg.voice.offline_engine == "piper" else KokoroVoice(cfg)
         self.sample_rate = 24_000
         self.online: EdgeVoice | None = None
         self.force_offline = False
@@ -100,7 +206,8 @@ class Voice:
         if cfg.voice.engine == "edge":
             try:
                 self.online = EdgeVoice(
-                    cfg.voice.edge_voice, cfg.voice.edge_rate, cfg.voice.edge_pitch
+                    cfg.voice.edge_voice, cfg.voice.edge_rate, cfg.voice.edge_pitch,
+                    first_timeout=cfg.voice.edge_timeout_s,
                 )
                 threading.Thread(target=self._warm, daemon=True).start()
             except ImportError as e:
@@ -115,21 +222,29 @@ class Voice:
             log.info("online voice not reachable yet (%s), offline voice for now", e)
             self._online_retry_at = time.monotonic() + 30
 
-    def say(self, text: str, speaker: str | None = None) -> np.ndarray:
-        """``speaker`` forces a specific offline Kokoro voice (used by tests)."""
-        use_online = (
+    def _online_ok(self, speaker: str | None) -> bool:
+        return (
             self.online is not None
             and speaker is None
             and not self.force_offline
             and time.monotonic() > self._online_retry_at
         )
-        if use_online:
+
+    def stream(self, text: str, speaker: str | None = None) -> Iterator[np.ndarray]:
+        """Yields pieces of speech as soon as each is ready."""
+        if self._online_ok(speaker):
             try:
-                return self.online.say(text)
+                yield from self.online.stream(text)
+                return
             except Exception as e:  # noqa: BLE001
-                log.info("online voice failed (%s), switching to offline voice for 60s", e)
+                log.info("online voice failed (%s), offline voice for 60s", e)
                 self._online_retry_at = time.monotonic() + 60
-        return self.offline.say(text, speaker)
+        yield self.offline.say(text, speaker)
+
+    def say(self, text: str, speaker: str | None = None) -> np.ndarray:
+        """``speaker`` forces a specific offline Kokoro voice (used by tests)."""
+        parts = list(self.stream(text, speaker))
+        return np.concatenate(parts) if parts else np.zeros(0, dtype=np.float32)
 
 
 SPEAKERS = (

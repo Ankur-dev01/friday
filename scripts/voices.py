@@ -32,7 +32,7 @@ def main() -> int:
     import sounddevice as sd
 
     voices = sys.argv[1:] or VOICES
-    tts = EdgeVoice(voices[0], rate="+4%", timeout=8)
+    tts = EdgeVoice(voices[0], rate="+4%", first_timeout=30)
     for i, v in enumerate(voices, 1):
         t = time.perf_counter()
         audio = tts.say(LINE, voice=v)

@@ -48,7 +48,14 @@ class VoiceConfig:
     edge_voice: str = "en-US-AndrewMultilingualNeural"
     edge_rate: str = "+4%"
     edge_pitch: str = "+0Hz"
-    # Offline voice (Kokoro)
+    # How long to wait for the first audio before using the offline voice instead.
+    edge_timeout_s: float = 6.0
+    # Offline voice: "piper" (light, fast) or "kokoro" (more natural, but slower than
+    # real time on the laptop's CPU in our first test)
+    offline_engine: str = "piper"
+    piper_model_dir: str = "vits-piper-en_US-ryan-medium"
+    # CPU threads for the offline voice. 0 = let it decide.
+    threads: int = 0
     model_dir: str = "kokoro-v1.0"
     # Male English voices: am_michael, am_adam, am_eric, am_liam, am_onyx, am_fenrir,
     # bm_george, bm_daniel, bm_lewis, bm_fable

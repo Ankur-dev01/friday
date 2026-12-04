@@ -88,14 +88,14 @@ class Friday:
         text = clean_for_speech(text)
         if not text or cancel.is_set():
             return
-        audio = self.voice.say(text)
-        if cancel.is_set():
-            return
-        if not first:
-            first.append(True)
-            timer.mark("first_audio")
-            self.set_state("speaking")
-        self.speaker.play(audio)
+        for audio in self.voice.stream(text):
+            if cancel.is_set():
+                return
+            if not first:
+                first.append(True)
+                timer.mark("first_audio")
+                self.set_state("speaking")
+            self.speaker.play(audio)
 
     def _run_turn(self, text: str, cancel: threading.Event, timer: Timer):
         log.info("you: %s", text)

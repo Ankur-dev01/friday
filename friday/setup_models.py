@@ -1,4 +1,4 @@
-"""Download the models FRIDAY needs (about 850 MB, plus 2.5 GB for the offline brain).
+"""Download the models FRIDAY needs (about 920 MB, plus 2.5 GB for the offline brain).
 
     python -m friday.setup_models            speech models only
     python -m friday.setup_models --local    also the offline Qwen3 brain
@@ -20,6 +20,7 @@ BASE = "https://github.com/k2-fsa/sherpa-onnx/releases/download"
 ARCHIVES = {
     "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01": f"{BASE}/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2",
     "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8": f"{BASE}/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2",
+    "vits-piper-en_US-ryan-medium": f"{BASE}/tts-models/vits-piper-en_US-ryan-medium.tar.bz2",
 }
 KOKORO = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
 FILES = {

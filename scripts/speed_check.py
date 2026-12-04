@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from friday import config  # noqa: E402
 from friday.audio import MIC_BLOCK, MIC_RATE  # noqa: E402
 from friday.ears import Ears  # noqa: E402
-from friday.voice import Voice  # noqa: E402
+from friday.voice import EdgeVoice, KokoroVoice, PiperVoice  # noqa: E402
 
 
 def resample(x: np.ndarray, src: int, dst: int) -> np.ndarray:
@@ -27,20 +27,30 @@ def resample(x: np.ndarray, src: int, dst: int) -> np.ndarray:
     return np.interp(np.linspace(0, len(x) - 1, n), np.arange(len(x)), x).astype(np.float32)
 
 
+SENTENCES = [
+    "Sure, give me a second.",
+    "Delhi looks warm tomorrow, around twenty eight degrees with a bit of haze.",
+    "Rough day, huh? Want to talk about it?",
+    "That's a great idea, let's do it.",
+    "Honestly, I'd take a short break first.",
+]
+
+
+def timed(fn):
+    t = time.perf_counter()
+    out = fn()
+    return out, (time.perf_counter() - t) * 1000
+
+
 def main() -> int:
     cfg = config.load()
-    t = time.perf_counter()
-    voice = Voice(cfg)
-    print(f"voice loaded      {time.perf_counter() - t:5.2f}s")
-    t = time.perf_counter()
-    ears = Ears(cfg)
-    print(f"ears loaded       {time.perf_counter() - t:5.2f}s")
+    kokoro, ms = timed(lambda: KokoroVoice(cfg))
+    print(f"kokoro loaded     {ms / 1000:5.2f}s")
+    ears, ms = timed(lambda: Ears(cfg))
+    print(f"ears loaded       {ms / 1000:5.2f}s")
 
-    # A different voice plays "the user", so we're not testing FRIDAY against itself.
-    sr = voice.sample_rate
-
-    def user_says(text):
-        return resample(voice.say(text, speaker="am_adam"), sr, MIC_RATE)
+    def user_says(text):  # a different voice plays "the user"
+        return resample(kokoro.say(text, speaker="am_adam"), 24_000, MIC_RATE)
 
     silence = lambda s: np.zeros(int(MIC_RATE * s), dtype=np.float32)  # noqa: E731
     audio = np.concatenate(
@@ -49,9 +59,7 @@ def main() -> int:
     )
     audio += np.random.default_rng(0).normal(0, 0.003, len(audio)).astype(np.float32)
 
-    woke_at = None
-    heard = None
-    stt_ms = None
+    woke_at = heard = stt_ms = None
     for i in range(0, len(audio), MIC_BLOCK):
         chunk = audio[i : i + MIC_BLOCK]
         if woke_at is None:
@@ -60,23 +68,39 @@ def main() -> int:
                 ears.vad.reset()
             continue
         for seg in ears.vad.feed(chunk):
-            t = time.perf_counter()
-            heard = ears.stt.transcribe(seg)
-            stt_ms = (time.perf_counter() - t) * 1000
+            heard, stt_ms = timed(lambda: ears.stt.transcribe(seg))
             break
         if heard:
             break
-
     print(f"wake word         {'heard at %.2fs' % woke_at if woke_at else 'NOT HEARD'}")
     print(f"speech to text    {heard!r} in {stt_ms or 0:.0f}ms")
 
-    sentence = "Delhi looks warm tomorrow, around twenty eight degrees with a bit of haze."
-    t = time.perf_counter()
-    out = voice.say(sentence)
-    tts_ms = (time.perf_counter() - t) * 1000
-    print(f"voice             {len(out) / sr:.1f}s of speech made in {tts_ms:.0f}ms")
+    print("\nvoices (time until the first sound can play):")
+    s = SENTENCES[1]
+    out, ms = timed(lambda: kokoro.say(s))
+    print(f"  kokoro (offline)  {ms:5.0f}ms for {len(out) / 24000:.1f}s of speech")
+    try:
+        piper = PiperVoice(cfg)
+        out, ms = timed(lambda: piper.say(s))
+        print(f"  piper  (offline)  {ms:5.0f}ms for {len(out) / 24000:.1f}s of speech")
+    except Exception as e:  # noqa: BLE001
+        print(f"  piper  (offline)  unavailable: {e}")
+    try:
+        edge = EdgeVoice(cfg.voice.edge_voice, cfg.voice.edge_rate, first_timeout=10)
+        _, ms = timed(lambda: edge.say("Hi."))
+        print(f"  online first connection {ms:5.0f}ms")
+        firsts = []
+        for sent in SENTENCES:
+            t = time.perf_counter()
+            for _piece in edge.stream(sent):
+                firsts.append((time.perf_counter() - t) * 1000)
+                break
+        print("  online first sound per sentence: " + ", ".join(f"{x:.0f}ms" for x in firsts))
+    except Exception as e:  # noqa: BLE001
+        print(f"  online voice unavailable: {e}")
+
     ok = bool(woke_at and heard)
-    print("RESULT:", "PASS" if ok else "FAIL")
+    print("\nRESULT:", "PASS" if ok else "FAIL")
     return 0 if ok else 1
 
 
