@@ -1,0 +1,26 @@
+name: build orb overlay
+on:
+  push:
+    paths: ["overlay/**", ".github/workflows/overlay.yml"]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: overlay/src-tauri
+      - name: Build
+        working-directory: overlay
+        run: |
+          npm install
+          npx tauri build --no-bundle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: friday-overlay
+          path: overlay/src-tauri/target/release/friday-overlay.exe

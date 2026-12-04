@@ -1,0 +1,27 @@
+# Copy this file to config.toml and change what you like. Everything is optional.
+
+user_name = "Ankur"
+mute_hotkey = "<ctrl>+<alt>+f"
+
+[wake]
+phrases = ["HEY FRIDAY"]
+# If FRIDAY misses "Hey Friday", lower threshold (e.g. 0.15). If it wakes by mistake, raise it (e.g. 0.30).
+threshold = 0.20
+
+[ears]
+# Pause length that means "I'm done talking". Lower is faster but may cut you off.
+end_silence_s = 0.45
+follow_up_s = 5.0
+# Run "python -m friday --devices" to see numbers, then set e.g. mic_device = 1
+# mic_device = 1
+
+[voice]
+# Male voices: am_michael, am_adam, am_eric, am_liam, am_onyx, am_fenrir, bm_george, bm_daniel, bm_lewis, bm_fable
+speaker = "am_michael"
+speed = 1.08
+
+[brain]
+groq_models = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"]
+# "GPU" uses the Intel Arc graphics. Try "NPU" or "CPU" if GPU gives trouble.
+local_device = "GPU"
+offline_only = false

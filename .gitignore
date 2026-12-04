@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.venv/
+.env
+config.toml
+/models
+/data
+overlay/node_modules/
+overlay/src-tauri/target/
+overlay/src-tauri/gen/
+*.wav
+/bin/
